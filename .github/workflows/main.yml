@@ -1,0 +1,98 @@
+name: Build GeoHop
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  IDEVICE_COMMIT: 49e95846aede47a819177fcd51fcfbf92f1087a1
+
+defaults:
+  run:
+    working-directory: GeoHop
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Get GeoHop code
+        uses: actions/checkout@v4
+
+      - name: Get the idevice library
+        uses: actions/checkout@v4
+        with:
+          repository: jkcoxson/idevice
+          ref: ${{ env.IDEVICE_COMMIT }}
+          path: GeoHop/idevice-src
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Reuse earlier Rust builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            GeoHop/idevice-src/target
+          key: idevice-ios-${{ env.IDEVICE_COMMIT }}
+
+      - name: Build idevice for iPhone
+        working-directory: GeoHop/idevice-src/ffi
+        run: |
+          export IPHONEOS_DEPLOYMENT_TARGET=17.0
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
+          cargo build --release --target aarch64-apple-ios
+
+      - name: Put the library where Xcode expects it
+        run: |
+          mkdir -p vendor/idevice/include vendor/idevice/lib
+          cp idevice-src/ffi/idevice.h vendor/idevice/include/
+          cp idevice-src/target/aarch64-apple-ios/release/libidevice_ffi.a vendor/idevice/lib/
+          cp idevice-src/LICENSE.txt vendor/idevice/LICENSE-idevice.txt
+
+      - name: Make the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build the app (unsigned)
+        run: |
+          xcodebuild \
+            -project GeoHop.xcodeproj \
+            -scheme GeoHop \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package GeoHop.ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/GeoHop.app Payload/
+          zip -qry GeoHop.ipa Payload
+          ls -lh GeoHop.ipa
+
+      - name: Save the .ipa on this run's page
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoHop-ipa
+          path: GeoHop/GeoHop.ipa
+
+      - name: Publish the .ipa as a download (Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: GeoHop build ${{ github.run_number }}
+          body: Unsigned GeoHop.ipa. Install it with SideStore (it signs the app with your Apple ID).
+          files: GeoHop/GeoHop.ipa
+          make_latest: true
